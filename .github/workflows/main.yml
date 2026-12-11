@@ -1,0 +1,71 @@
+name: Build Botanical Moments
+run-name: Botanical Moments b${{ github.run_number }}
+
+on:
+  push:
+    paths: ['**.zip', '**.ZIP', '**.Zip', 'src/**', '*.gradle', 'gradle.properties', '.github/workflows/**']
+  workflow_dispatch:
+
+# A newer push cancels the older, now outdated build
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none   # full history for dates, without downloading old zips
+
+      - name: Unpack the newest zip and set the version
+        run: |
+          shopt -s nocaseglob
+          newest="" best=-1
+          while IFS= read -r -d '' z; do
+            t=$(git log -1 --format=%ct -- "$z"); t=${t:-0}
+            if (( t > best )) || { (( t == best )) && [[ "$z" > "$newest" ]]; }; then
+              best=$t newest=$z
+            fi
+          done < <(git ls-files -z -- '*.zip')
+
+          if [[ -z "$newest" ]]; then
+            src=.
+          else
+            echo "Using zip: $newest"
+            unzip -q -o "$newest" -d "$RUNNER_TEMP/src"
+            gradle_file=$(find "$RUNNER_TEMP/src" -name build.gradle -not -path '*/__MACOSX/*' | awk '{print length, $0}' | sort -n | head -1 | cut -d' ' -f2-)
+            src=$(dirname "$gradle_file")
+          fi
+          test -f "$src/build.gradle"
+
+          VERSION="1.20.1-b$(printf '%04d' "$GITHUB_RUN_NUMBER")"
+          sed -i "s/^version *=.*/version = '$VERSION'/" "$src/build.gradle"
+          echo "SRC=$src" >> "$GITHUB_ENV"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4   # caches Forge, mappings and dependencies
+        with:
+          gradle-version: 8.1.1
+
+      - name: Build
+        working-directory: ${{ env.SRC }}
+        run: gradle build --build-cache --parallel
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mikexxx-Botanical-Moments-${{ env.VERSION }}
+          path: ${{ env.SRC }}/build/libs/Mikexxx-Botanical-Moments-${{ env.VERSION }}.jar
+          if-no-files-found: error
+          compression-level: 0
